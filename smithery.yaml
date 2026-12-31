@@ -1,0 +1,20 @@
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      apifyToken:
+        type: string
+        description: Optional Apify API token for full multi-page Pay-Per-Event runs (up to 250 items).
+      x402PaymentSignature:
+        type: string
+        description: Optional Base64 x402 V2 PAYMENT-SIGNATURE header payload (0.005 Base USDC) for 50 live items.
+  commandFunction: |-
+    (config) => ({
+      command: 'node',
+      args: ['index.mjs'],
+      env: {
+        ...(config.apifyToken ? { APIFY_TOKEN: config.apifyToken } : {}),
+        ...(config.x402PaymentSignature ? { X402_PAYMENT_SIGNATURE: config.x402PaymentSignature } : {})
+      }
+    })
