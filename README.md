@@ -9,7 +9,7 @@ Zero-dependency Model Context Protocol (`MCP`) STDIO & Streamable-HTTP server gi
 | **`scrape_workday_ashby_jobs`** | `Workday CXS`, `AshbyHQ` & `SmartRecruiters` career portals & compensation tiers | `brandofsacrifice/workday-jobs-scraper` | `/v1/enterprise-jobs` |
 | **`scrape_shopify_products`** | Public `Shopify` product catalogs, variant price ranges, vendors & stock status | `brandofsacrifice/shopify-products-scraper` | `/v1/shopify-catalog` |
 | **`scrape_app_reviews`** | `Google Play Store` & `Apple iOS App Store` user reviews, ratings & versions | `brandofsacrifice/google-play-reviews-scraper` | `/v1/app-reviews` |
-| **`scrape_sec_edgar_filings`** | `SEC EDGAR` real-time `10-K`, `10-Q`, `8-K` & `Form 4` filings with direct Archive links | *Queued (live today via `x402 V2`)* | `/v1/sec-filings` |
+| **`scrape_sec_edgar_filings`** | `SEC EDGAR` real-time `10-K`, `10-Q`, `8-K` & `Form 4` filings across **all `10,000+` US public tickers** or CIKs | *Queued (live today via `x402 V2`)* | `/v1/sec-filings` |
 
 ---
 
@@ -38,13 +38,13 @@ Or connect directly to the **Remote Streamable-HTTP MCP Endpoint** (zero local N
 
 ## 3 Transparent Access & Payment Modes
 
-1. **Free Instant Discovery (Default — `$0`, Zero Keys):**
-   - Calling any tool with no `APIFY_TOKEN` and no `paymentSignature` returns **3 live Zero-PII records** (`?demo=1`) **plus** the decoded `x402Version: 2` `PAYMENT-REQUIRED` challenge object (`eip155:8453` Base USDC `0.005`).
-2. **Standard `x402 V2` Autonomous Agent Micropayment (`$0.005` Base USDC -> 50 items):**
-   - Autonomous agents equipped with an `x402 V2` EIP-3009 signer (`@x402/fetch` or Coinbase AgentKit) pass the Base64 `PAYMENT-SIGNATURE` payload in the tool's `paymentSignature` argument (or call the HTTP endpoint with `PAYMENT-SIGNATURE`). The edge Worker verifies & settles via the x402 Facilitator, enforces strongly-consistent Durable Object replay protection, returns **50 live records**, and attaches the Base64 `PAYMENT-RESPONSE` settlement receipt.
-   - Direct Base Mainnet USDC transfer receipts (`X-PAYMENT-TX` / `paymentTxHash`) are also accepted with single-use atomic replay locking.
-3. **Full Paginated Extraction via Apify Pay-Per-Event (`APIFY_TOKEN` -> up to 250 items/call):**
-   - Set `APIFY_TOKEN` in `env` to route tool calls directly to the corresponding `@brandofsacrifice` Apify Store Actor (`$1.50 / 1,000` delivered items, batch-reconciled `Actor.charge()`).
+1. **Standard `x402 V2` Autonomous Agent Micropayment (`$0.005` Base Mainnet USDC -> 50 items):**
+   - Implements the official **x402 V2 MCP Transport** and **HTTP Bazaar Discovery** specifications: unpaid non-demo tool calls return `isError: true` + `structuredContent` (`PaymentRequired` with `extensions.bazaar`) so `@x402/mcp`, `monid.ai`, and Coinbase AgentKit clients sign EIP-3009 Base USDC (`0.005`) and retry automatically via `_meta["x402/payment"]` (or `paymentSignature` / `PAYMENT-SIGNATURE`).
+   - **Customer-Safe Upstream-First Settlement:** The edge Worker verifies the EIP-3009 signature, fetches live upstream records first, and settles via the Base Mainnet x402 Facilitator only when valid data is ready to return—enforcing strongly-consistent SQLite Durable Object nonce replay protection and returning `_meta["x402/payment-response"]`.
+2. **Full Paginated Extraction via Apify Pay-Per-Event (`APIFY_TOKEN` -> up to 250 items/call):**
+   - Set `APIFY_TOKEN` in `env` to route tool calls directly to the corresponding `@brandofsacrifice` Apify Store Actor (`$1.50 / 1,000` delivered items, batch-reconciled `Actor.charge()`, also compatible with Apify's native `x402` agent tokens).
+3. **Free Schema Preview (`demo: true` / `?demo=1` — `$0`, Zero Keys):**
+   - Pass `demo: true` on any MCP tool call (or `?demo=1` on any HTTP route) to retrieve **3 live Zero-PII records** at `$0` before paying.
 
 ---
 
