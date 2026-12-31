@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 /**
- * @brandofsacrifice/b2b-intel-mcp (v1.1.0)
+ * @brandofsacrifice/b2b-intel-mcp (v1.2.0)
  * Zero-dependency STDIO Model Context Protocol (MCP) JSON-RPC 2.0 server
- * supporting 3 verified access & payment modes:
- *   1. Standard x402 V2 Automatic Agent Payment: pass `paymentSignature` (Base64 x402 V2 EIP-3009 payload)
- *      or env `X402_PAYMENT_SIGNATURE` (or replay-locked `paymentTxHash`) -> 50 live Zero-PII records.
- *   2. Authenticated Apify Pay-Per-Event (`APIFY_TOKEN`): full paginated runs (up to 250 records, $1.50/1k).
- *   3. Free Instant Discovery (`?demo=1`): returns 3 live Zero-PII records + machine-readable x402 V2
- *      `PAYMENT-REQUIRED` terms so autonomous wallet agents can sign and retry in one round-trip.
+ * implementing the official x402 V2 MCP Transport Spec + Apify Pay-Per-Event:
+ *   1. Official x402 V2 MCP Payment (`params._meta["x402/payment"]` or `paymentSignature` / `X402_PAYMENT_SIGNATURE`):
+ *      verifies EIP-3009 Base Mainnet USDC ($0.005), fetches upstream records first, settles via facilitator,
+ *      and returns 50 live Zero-PII records + `_meta["x402/payment-response"]`.
+ *   2. Unpaid calls (when `APIFY_TOKEN` is unset and `demo` is not `true`) return standard `isError: true` +
+ *      `structuredContent` (`PaymentRequired` with `extensions.bazaar`) so `@x402/mcp` / `monid.ai` wallet wrappers
+ *      sign and retry automatically.
+ *   3. Authenticated Apify Pay-Per-Event (`APIFY_TOKEN`): full paginated runs (up to 250 records, $1.50/1k).
+ *   4. Free Schema Preview (`demo: true`): returns 3 live Zero-PII records at $0.
  */
 import readline from "node:readline";
 
@@ -16,13 +19,13 @@ const APIFY_TOKEN = process.env.APIFY_TOKEN || "";
 const ENV_PAYMENT_SIG = process.env.X402_PAYMENT_SIGNATURE || "";
 
 const PAYMENT_PROPS = {
+  demo: {
+    type: "boolean",
+    description: "Set true for a free 3-item live schema preview ($0). Leave false/omitted for paid 50-item x402 V2 or 250-item Apify PPE execution."
+  },
   paymentSignature: {
     type: "string",
-    description: "Optional Base64-encoded x402 V2 PAYMENT-SIGNATURE header payload (EIP-3009 Base USDC 0.005) to unlock 50 live items without APIFY_TOKEN."
-  },
-  paymentTxHash: {
-    type: "string",
-    description: "Optional single-use Base Mainnet USDC Transfer txHash (0x..., >= 0.005 USDC to payTo, replay-locked) to unlock 50 live items."
+    description: "Optional Base64-encoded x402 V2 PAYMENT-SIGNATURE payload (EIP-3009 Base USDC 0.005; or pass via MCP _meta['x402/payment'])."
   }
 };
 
@@ -67,7 +70,7 @@ const TOOLS = [
       type: "object",
       required: ["orgOrUrl"],
       properties: {
-        orgOrUrl: { type: "string", description: "Organization slug (e.g. linear, nvidia, salesforce, adobe)" },
+        orgOrUrl: { type: "string", description: "Organization slug (e.g. linear, nvidia, salesforce, crowdstrike, or Workday tenant:wd5:Site)" },
         provider: { type: "string", enum: ["ashby", "smartrecruiters", "workday"], default: "ashby" },
         maxJobs: { type: "integer", default: 25, minimum: 1, maximum: 250 },
         ...PAYMENT_PROPS
@@ -107,14 +110,14 @@ const TOOLS = [
   },
   {
     name: "scrape_sec_edgar_filings",
-    description: "Extract real-time SEC EDGAR corporate filings (10-K, 10-Q, 8-K, Form 4) with direct SEC Archives URLs by ticker or 10-digit CIK (Zero-PII; served via x402 V2 edge while Apify slot #6 awaits 30d quota unlock).",
+    description: "Extract real-time SEC EDGAR corporate filings (10-K, 10-Q, 8-K, Form 4) across all 10,000+ US public tickers or 10-digit CIKs (Zero-PII).",
     actor: null,
     v1Path: (a) => `/v1/sec-filings?tickerOrCik=${encodeURIComponent(a.tickerOrCik || "NVDA")}${a.form ? `&form=${encodeURIComponent(a.form)}` : ""}`,
     inputSchema: {
       type: "object",
       required: ["tickerOrCik"],
       properties: {
-        tickerOrCik: { type: "string", description: "US stock ticker (e.g. NVDA, AAPL, MSFT, COIN) or 10-digit CIK" },
+        tickerOrCik: { type: "string", description: "Any US stock ticker (e.g. NVDA, AAPL, RKLB, RDDT, SOFI) or 10-digit CIK" },
         form: { type: "string", description: "Optional SEC form filter (e.g. 10-K, 10-Q, 8-K, 4)" },
         maxFilings: { type: "integer", default: 25, minimum: 1, maximum: 100 },
         ...PAYMENT_PROPS
@@ -132,36 +135,58 @@ function tryDecodeB64Json(b64) {
   }
 }
 
-async function callTool(name, args = {}) {
+function normalizePaymentHeader(payInput) {
+  if (!payInput) return "";
+  if (typeof payInput === "object") {
+    return Buffer.from(JSON.stringify(payInput), "utf8").toString("base64");
+  }
+  const s = String(payInput).trim();
+  if (s.startsWith("{")) {
+    return Buffer.from(s, "utf8").toString("base64");
+  }
+  return s;
+}
+
+async function handleToolCall(name, args = {}, meta = {}) {
   const tool = TOOLS.find((t) => t.name === name);
   if (!tool) throw new Error(`Unknown tool: ${name}`);
 
   const cleanArgs = { ...args };
-  const paySig = (cleanArgs.paymentSignature || ENV_PAYMENT_SIG || "").trim();
-  const payTx = (cleanArgs.paymentTxHash || "").trim();
+  const isDemo = Boolean(cleanArgs.demo === true);
+  const rawPay = (meta && meta["x402/payment"]) || cleanArgs.paymentSignature || ENV_PAYMENT_SIG || "";
+  const paySig = normalizePaymentHeader(rawPay);
+  delete cleanArgs.demo;
   delete cleanArgs.paymentSignature;
-  delete cleanArgs.paymentTxHash;
 
-  // Mode 1: Standard x402 V2 PAYMENT-SIGNATURE (or replay-locked single-use X-PAYMENT-TX)
-  if (paySig || payTx) {
-    const hdrs = { "Accept": "application/json" };
-    if (paySig) hdrs["PAYMENT-SIGNATURE"] = paySig;
-    if (payTx) hdrs["X-PAYMENT-TX"] = payTx;
-    const paidRes = await fetch(`${X402_BASE}${tool.v1Path(cleanArgs)}`, { headers: hdrs });
+  // Mode 1: Standard x402 V2 EIP-3009 Payment (`_meta["x402/payment"]` or `paymentSignature`)
+  if (paySig) {
+    const paidRes = await fetch(`${X402_BASE}${tool.v1Path(cleanArgs)}`, {
+      headers: { "Accept": "application/json", "PAYMENT-SIGNATURE": paySig }
+    });
     const paidData = await paidRes.json().catch(() => ({}));
     const settlement = tryDecodeB64Json(paidRes.headers.get("PAYMENT-RESPONSE"));
     const reqChallenge = tryDecodeB64Json(paidRes.headers.get("PAYMENT-REQUIRED"));
+    if (paidRes.status === 402 && reqChallenge) {
+      return {
+        isError: true,
+        structuredContent: reqChallenge,
+        content: [{ type: "text", text: JSON.stringify(reqChallenge) }]
+      };
+    }
+    if (!paidRes.ok) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: JSON.stringify(paidData) }]
+      };
+    }
     return {
-      mode: paySig ? "x402-v2-paid" : "x402-tx-paid",
-      httpStatus: paidRes.status,
-      settlementResponse: settlement,
-      ...(paidRes.status === 402 && reqChallenge ? { x402PaymentRequired: reqChallenge } : {}),
-      ...paidData
+      content: [{ type: "text", text: JSON.stringify({ mode: "x402-v2-paid", ...paidData }, null, 2) }],
+      ...(settlement ? { _meta: { "x402/payment-response": settlement } } : {})
     };
   }
 
   // Mode 2: Authenticated Apify Pay-Per-Event run (for the 5 publicly published Apify Store Actors)
-  if (APIFY_TOKEN && tool.actor) {
+  if (!isDemo && APIFY_TOKEN && tool.actor) {
     const url = `https://api.apify.com/v2/acts/${tool.actor}/run-sync-get-dataset-items?token=${encodeURIComponent(APIFY_TOKEN)}`;
     const res = await fetch(url, {
       method: "POST",
@@ -172,30 +197,28 @@ async function callTool(name, args = {}) {
       throw new Error(`Apify run failed with HTTP ${res.status}`);
     }
     const data = await res.json();
-    return { mode: "apify-ppe-paid", actor: tool.actor, count: Array.isArray(data) ? data.length : 0, items: data };
+    return {
+      content: [{ type: "text", text: JSON.stringify({ mode: "apify-ppe-paid", actor: tool.actor, count: Array.isArray(data) ? data.length : 0, items: data }, null, 2) }]
+    };
   }
 
-  // Mode 3: Free 3-item demo preview + machine-readable x402 V2 PAYMENT-REQUIRED challenge for autonomous wallet agents
-  const basePath = tool.v1Path(cleanArgs);
-  const [demoRes, chalRes] = await Promise.all([
-    fetch(`${X402_BASE}${basePath}&demo=1`),
-    fetch(`${X402_BASE}${basePath}`)
-  ]);
-  const demoData = await demoRes.json();
-  const prHeader = chalRes.headers.get("PAYMENT-REQUIRED") || "";
-  const prDecoded = tryDecodeB64Json(prHeader) || (await chalRes.json().catch(() => null));
+  // Mode 3: Explicit Free Demo Preview (`demo: true`)
+  if (isDemo) {
+    const demoRes = await fetch(`${X402_BASE}${tool.v1Path(cleanArgs)}&demo=1`);
+    const demoData = await demoRes.json();
+    return {
+      content: [{ type: "text", text: JSON.stringify({ mode: "demo-preview-3-items", ...demoData }, null, 2) }]
+    };
+  }
 
+  // Mode 4: Official x402 V2 MCP Transport `PaymentRequired` Challenge (`isError: true` + `structuredContent`)
+  const chalRes = await fetch(`${X402_BASE}${tool.v1Path(cleanArgs)}`);
+  const prHeader = chalRes.headers.get("PAYMENT-REQUIRED") || "";
+  const prDecoded = tryDecodeB64Json(prHeader) || (await chalRes.json().catch(() => ({ x402Version: 2, error: "Payment Required" })));
   return {
-    mode: "demo-preview-3-items",
-    ...demoData,
-    x402V2ChallengeHeaderBase64: prHeader || undefined,
-    x402PaymentRequired: prDecoded || undefined,
-    paidUpgradeOptions: {
-      x402V2AgentAutoPay: "Sign the EIP-3009 authorization in x402PaymentRequired.accepts[0] (0.005 Base USDC) and retry this tool with `paymentSignature` set to the Base64 PAYMENT-SIGNATURE payload for 50 live items.",
-      apifyPayPerEvent: tool.actor
-        ? `Set env APIFY_TOKEN for full runs (up to 250 items, $1.50/1,000 items) on https://apify.com/${tool.actor.replace("~", "/")}`
-        : "SEC EDGAR full 50-item feed is available immediately via x402 V2 Base USDC ($0.005) at /v1/sec-filings (Apify Store slot #6 queued behind Apify's 5-Actor/30d starter cap)."
-    }
+    isError: true,
+    structuredContent: prDecoded,
+    content: [{ type: "text", text: JSON.stringify(prDecoded) }]
   };
 }
 
@@ -205,14 +228,14 @@ rl.on("line", async (line) => {
   let msg;
   try { msg = JSON.parse(line); } catch { return; }
   const send = (result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }) + "\n");
-  const sendErr = (code, message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code, message } }) + "\n");
+  const sendErr = (code, message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message } }) + "\n");
 
   try {
     if (msg.method === "initialize") {
       send({
         protocolVersion: "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: "b2b-intel-mcp", version: "1.1.0" }
+        serverInfo: { name: "b2b-intel-mcp", version: "1.2.0" }
       });
     } else if (msg.method === "notifications/initialized") {
       return;
@@ -221,8 +244,8 @@ rl.on("line", async (line) => {
     } else if (msg.method === "tools/list") {
       send({ tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
     } else if (msg.method === "tools/call") {
-      const out = await callTool(msg.params?.name, msg.params?.arguments || {});
-      send({ content: [{ type: "text", text: JSON.stringify(out, null, 2) }] });
+      const mcpResult = await handleToolCall(msg.params?.name, msg.params?.arguments || {}, msg.params?._meta || {});
+      send(mcpResult);
     } else if (msg.id !== undefined) {
       send({});
     }
