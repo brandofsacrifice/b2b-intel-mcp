@@ -1,0 +1,35 @@
+{
+  "name": "@brandofsacrifice/b2b-intel-mcp",
+  "version": "1.1.0",
+  "description": "Zero-PII B2B Intelligence MCP Server: USAspending & World Bank Procurement Contracts, Greenhouse/Lever/Workday/Ashby Jobs, Shopify Catalogs, App Store Reviews & SEC EDGAR Filings via x402 V2 Base USDC & Apify Pay-Per-Event.",
+  "type": "module",
+  "main": "index.mjs",
+  "bin": {
+    "b2b-intel-mcp": "./index.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/brandofsacrifice/b2b-intel-mcp.git"
+  },
+  "homepage": "https://hydra-x402.brandofsacrifice.workers.dev",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "x402",
+    "usaspending",
+    "worldbank",
+    "procurement",
+    "greenhouse",
+    "lever",
+    "workday",
+    "ashby",
+    "shopify",
+    "sec-edgar",
+    "app-store-reviews",
+    "apify"
+  ],
+  "license": "MIT"
+}
