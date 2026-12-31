@@ -9,7 +9,7 @@ Zero-dependency Model Context Protocol (`MCP`) STDIO & Streamable-HTTP server gi
 | **`scrape_workday_ashby_jobs`** | `Workday CXS`, `AshbyHQ` & `SmartRecruiters` career portals & compensation tiers | `brandofsacrifice/workday-jobs-scraper` | `/v1/enterprise-jobs` |
 | **`scrape_shopify_products`** | Public `Shopify` product catalogs, variant price ranges, vendors & stock status | `brandofsacrifice/shopify-products-scraper` | `/v1/shopify-catalog` |
 | **`scrape_app_reviews`** | `Google Play Store` & `Apple iOS App Store` user reviews, ratings & versions | `brandofsacrifice/google-play-reviews-scraper` | `/v1/app-reviews` |
-| **`scrape_sec_edgar_filings`** | `SEC EDGAR` real-time `10-K`, `10-Q`, `8-K` & `Form 4` filings with direct Archive links | `brandofsacrifice/sec-edgar-filings-scraper` | `/v1/sec-filings` |
+| **`scrape_sec_edgar_filings`** | `SEC EDGAR` real-time `10-K`, `10-Q`, `8-K` & `Form 4` filings with direct Archive links | *Queued (live today via `x402 V2`)* | `/v1/sec-filings` |
 
 ---
 
